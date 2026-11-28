@@ -1,0 +1,47 @@
+[
+  {
+    "id": "ayushman_vaya_vandana",
+    "name": "Ayushman Vaya Vandana Card (PM-JAY)",
+    "min_age": 70,
+    "income_limit": "None (open to all seniors aged 70+ regardless of income)",
+    "benefit": "Free health insurance cover up to Rs 5 lakh per year for hospitalization at empanelled government and private hospitals.",
+    "documents": ["Aadhaar Card (for age verification)", "Mobile number linked to Aadhaar"],
+    "how_to_apply": "Apply online at beneficiary.nha.gov.in, via the Ayushman App, or visit your nearest CSC / e-Seva Kendra."
+  },
+  {
+    "id": "scss",
+    "name": "Senior Citizen Savings Scheme (SCSS)",
+    "min_age": 60,
+    "income_limit": "None (55+ eligible for retired civilian employees under specific conditions)",
+    "benefit": "Government-backed safe savings deposit scheme offering regular quarterly interest payouts with investment up to Rs 30 lakh.",
+    "documents": ["Aadhaar Card", "PAN Card", "Age Proof", "Passport-size photos"],
+    "how_to_apply": "Visit any India Post Office or authorized public/private sector bank branch."
+  },
+  {
+    "id": "ignoaps",
+    "name": "Indira Gandhi National Old Age Pension Scheme (IGNOAPS)",
+    "min_age": 60,
+    "income_limit": "Below Poverty Line (BPL) households",
+    "benefit": "Monthly pension support from Central Government, often topped up with additional state government pension.",
+    "documents": ["Aadhaar Card", "BPL Ration Card / Income Certificate", "Age Proof", "Bank Passbook"],
+    "how_to_apply": "Apply through your local Gram Panchayat, Municipal Corporation office, or state social welfare portal."
+  },
+  {
+    "id": "rashtriya_vayoshri",
+    "name": "Rashtriya Vayoshri Yojana (RVY)",
+    "min_age": 60,
+    "income_limit": "BPL category or monthly income up to Rs 15,000 with age-related disability",
+    "benefit": "Free assisted-living devices such as spectacles, hearing aids, walking sticks, elbow crutches, or wheelchairs.",
+    "documents": ["Aadhaar Card", "Income/BPL Certificate", "Medical Certificate of age-related disability"],
+    "how_to_apply": "Contact your District Social Welfare Office or ALIMCO assessment camps."
+  },
+  {
+    "id": "senior_tax_travel",
+    "name": "Senior Citizen Banking & Travel Concessions",
+    "min_age": 60,
+    "income_limit": "None",
+    "benefit": "Higher Fixed Deposit (FD) interest rates at Indian banks, higher income tax deduction limit on bank interest (Section 80TTB), and state bus travel concessions (such as GSRTC / state RTC passes).",
+    "documents": ["Aadhaar Card", "PAN Card", "Senior Citizen ID / Age Proof"],
+    "how_to_apply": "Request senior citizen status at your bank branch or apply for a senior pass at your state bus depot."
+  }
+]

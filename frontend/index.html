@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sugam — Voice Companion for Seniors</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .hidden { display: none; }
+  </style>
+</head>
+<body class="bg-amber-50 text-slate-900 min-h-screen flex flex-col font-sans text-xl">
+
+  <!-- Top Bar -->
+  <header class="bg-slate-900 text-white px-4 py-4 flex flex-wrap items-center justify-between gap-3 shadow-md">
+    <div>
+      <h1 class="text-2xl font-extrabold tracking-wide text-amber-300">SUGAM</h1>
+      <p class="text-sm text-slate-300">Photo + Voice Companion</p>
+    </div>
+
+    <div class="flex items-center gap-2">
+      <select id="languageSelect" aria-label="Select Indian Language"
+        class="bg-white text-slate-900 font-bold text-lg px-3 py-2 rounded-xl border-2 border-amber-400">
+        <option value="Hindi">Hindi</option>
+        <option value="Gujarati">Gujarati</option>
+        <option value="Marathi">Marathi</option>
+        <option value="Tamil">Tamil</option>
+        <option value="Telugu">Telugu</option>
+        <option value="Bengali">Bengali</option>
+        <option value="Kannada">Kannada</option>
+        <option value="Malayalam">Malayalam</option>
+        <option value="Punjabi">Punjabi</option>
+        <option value="Odia">Odia</option>
+        <option value="Assamese">Assamese</option>
+        <option value="English">English</option>
+      </select>
+
+      <button id="openVaultBtn"
+        class="bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-base px-3 py-2 rounded-xl">
+        My Details
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="flex-1 max-w-2xl w-full mx-auto px-4 py-6 pb-28 space-y-6">
+
+    <!-- Loading Status Box -->
+    <div id="statusBox" class="hidden bg-blue-900 text-white text-center font-bold text-xl p-4 rounded-2xl animate-pulse">
+      Samajh raha hoon... kripya intezaar karein...
+    </div>
+
+    <!-- Inline Error Banner (No Ugly Browser Alerts) -->
+    <div id="errorBox" class="hidden bg-red-100 border-2 border-red-600 text-red-900 font-bold text-lg p-4 rounded-2xl flex items-center justify-between gap-2">
+      <span id="errorText"></span>
+      <button id="closeErrorBtn" class="bg-red-700 text-white px-3 py-1 rounded-xl text-base">OK</button>
+    </div>
+
+    <!-- Selected Photo Preview Chip -->
+    <div id="previewBar" class="hidden bg-white border-2 border-slate-400 rounded-2xl p-3 flex items-center justify-between gap-3 shadow-sm">
+      <div class="flex items-center gap-3">
+        <img id="previewImg" class="w-16 h-16 object-cover rounded-xl border" alt="Scanned document preview" />
+        <span class="font-bold text-lg text-slate-800">Photo ready — tap Bolo to ask a follow-up question</span>
+      </div>
+      <button id="clearPhotoBtn" class="bg-slate-200 hover:bg-slate-300 text-slate-900 font-bold px-3 py-2 rounded-xl text-base">
+        Remove
+      </button>
+    </div>
+
+    <!-- Two Giant Core Buttons -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <label for="photoInput"
+        class="cursor-pointer bg-blue-800 hover:bg-blue-900 active:scale-95 transition text-white rounded-3xl p-8 flex flex-col items-center justify-center text-center shadow-lg border-4 border-blue-950 min-h-[180px]">
+        <span class="text-5xl mb-2">📷</span>
+        <span id="photoLabel" class="text-2xl font-extrabold">Photo Lo (Scan)</span>
+        <span class="text-base text-blue-100 mt-1">Form, Bill, Ticket, Medicine, SMS</span>
+        <input id="photoInput" type="file" accept="image/*" capture="environment" class="hidden" />
+      </label>
+
+      <button id="speakBtn"
+        class="bg-emerald-700 hover:bg-emerald-800 active:scale-95 transition text-white rounded-3xl p-8 flex flex-col items-center justify-center text-center shadow-lg border-4 border-emerald-950 min-h-[180px]">
+        <span id="micIcon" class="text-5xl mb-2">🎙️</span>
+        <span id="micLabel" class="text-2xl font-extrabold">Bolo (Speak)</span>
+        <span id="micSub" class="text-base text-emerald-100 mt-1">Letter, Schemes, Help</span>
+      </button>
+    </section>
+
+    <!-- Privacy Caution Note -->
+    <p class="text-center text-sm font-semibold text-slate-600">
+      🔒 Safety Tip: OTP, UPI PIN, ya ATM card ki photo kabhi na lein.
+    </p>
+
+    <!-- Result Card -->
+    <section id="resultCard" class="hidden bg-white rounded-3xl shadow-xl border-4 border-slate-900 p-6 space-y-5">
+      <div id="alertBanner" class="hidden p-4 rounded-2xl font-extrabold text-2xl text-center"></div>
+
+      <div id="profileSavedChip" class="hidden bg-emerald-100 border-2 border-emerald-700 text-emerald-950 p-3 rounded-2xl flex items-center justify-between gap-2">
+        <span class="font-bold text-lg">Details locally save ho gayi hain!</span>
+        <button id="editSavedProfileBtn" class="bg-emerald-800 text-white font-bold px-3 py-1 rounded-xl text-base">
+          Check / Correct
+        </button>
+      </div>
+
+      <p id="transcriptBox" class="hidden text-base text-slate-600 italic bg-slate-100 p-3 rounded-xl"></p>
+
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span id="categoryBadge" class="bg-slate-900 text-amber-300 font-bold text-sm px-3 py-1 rounded-full uppercase"></span>
+        <button id="replayBtn"
+          class="bg-amber-400 hover:bg-amber-500 text-slate-950 font-extrabold text-lg px-5 py-2 rounded-2xl shadow">
+          🔊 Firse Suno
+        </button>
+      </div>
+
+      <p id="spokenReply" class="text-2xl leading-relaxed font-semibold text-slate-950"></p>
+
+      <ul id="bulletList" class="space-y-3 text-xl text-slate-900 list-disc pl-6"></ul>
+
+      <div id="englishBox" class="hidden bg-slate-100 border-2 border-slate-400 rounded-2xl p-4 space-y-2">
+        <div class="flex justify-between items-center gap-2">
+          <span class="font-extrabold text-lg text-slate-800">Formal English (Form / Letter / Doctor):</span>
+          <button id="copyEnglishBtn" class="bg-slate-900 text-white text-base font-bold px-3 py-1 rounded-xl">Copy</button>
+        </div>
+        <p id="formalEnglishText" class="text-lg font-mono text-slate-900 whitespace-pre-line"></p>
+      </div>
+
+      <p id="disclaimerBox" class="hidden text-base font-bold text-red-800 bg-red-50 border border-red-300 p-3 rounded-xl"></p>
+    </section>
+  </main>
+
+  <!-- Fixed Bottom Family SOS / WhatsApp Share -->
+  <footer class="fixed bottom-0 left-0 right-0 bg-white border-t-4 border-slate-900 p-3 shadow-2xl">
+    <div class="max-w-2xl mx-auto">
+      <button id="whatsappBtn"
+        class="w-full bg-red-700 hover:bg-red-800 text-white font-extrabold text-2xl py-4 rounded-2xl shadow-lg">
+        📲 Family ko Bhejo (WhatsApp)
+      </button>
+    </div>
+  </footer>
+
+  <!-- Local Voice Vault Modal -->
+  <div id="vaultModal" class="hidden fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto border-4 border-slate-900">
+      <div class="flex justify-between items-center">
+        <h2 class="text-2xl font-extrabold">My Saved Details (Local Only)</h2>
+        <button id="closeVaultBtn" class="bg-slate-200 font-bold px-3 py-1 rounded-xl">Close</button>
+      </div>
+      <p class="text-base text-slate-600">Saved privately on this device. Used to help fill bank forms and alert family.</p>
+
+      <form id="vaultForm" class="space-y-3 text-lg">
+        <input id="pName" placeholder="Full Name" class="w-full border-2 border-slate-400 p-3 rounded-xl" />
+        <input id="pAge" type="number" placeholder="Age (e.g., 70)" class="w-full border-2 border-slate-400 p-3 rounded-xl" />
+        <input id="pPhone" placeholder="Your Mobile Number" class="w-full border-2 border-slate-400 p-3 rounded-xl" />
+        <textarea id="pAddress" rows="2" placeholder="Home Address" class="w-full border-2 border-slate-400 p-3 rounded-xl"></textarea>
+        <input id="pBlood" placeholder="Blood Group (e.g., B+)" class="w-full border-2 border-slate-400 p-3 rounded-xl" />
+        <input id="pFamName" placeholder="Family Contact Name (e.g., Rahul)" class="w-full border-2 border-slate-400 p-3 rounded-xl" />
+        <input id="pFamPhone" placeholder="Family WhatsApp Number (with 91, e.g., 919876543210)" class="w-full border-2 border-slate-400 p-3 rounded-xl" />
+        <button type="submit" class="w-full bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xl py-3 rounded-2xl">
+          Save Details
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
