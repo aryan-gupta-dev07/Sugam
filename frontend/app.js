@@ -44,11 +44,25 @@ const UI_LABELS = {
   English: { photo: "Scan Photo", speak: "Tap to Speak", listening: "Listening...", stopHint: "Tap again when finished", replay: "🔊 Listen Again", whatsapp: "📲 Send to Family (WhatsApp)" },
 };
 
+const LANG_CODES = {
+  Hindi: "hi-IN",
+  Gujarati: "gu-IN",
+  Marathi: "mr-IN",
+  Tamil: "ta-IN",
+  Telugu: "te-IN",
+  Bengali: "bn-IN",
+  Kannada: "kn-IN",
+  Malayalam: "ml-IN",
+  English: "en-IN",
+};
+
 let selectedPhotoFile = null;
 let mediaRecorder = null;
 let audioChunks = [];
 let isRecording = false;
+let isAnalyzingPhoto = false;
 let currentAudio = null;
+let audioPlayToken = 0;
 let lastResponse = null;
 let cachedProfile = {};
 
@@ -82,25 +96,84 @@ function setLoading(show, text = "Samajh raha hoon... kripya intezaar karein..."
   statusBox.classList.toggle("hidden", !show);
 }
 
-function playAudioFromBase64(base64, fallbackText) {
+function stopAllAudio() {
+  if ("speechSynthesis" in window) {
+    window.speechSynthesis.cancel();
+  }
   if (currentAudio) {
     currentAudio.pause();
+    currentAudio.currentTime = 0;
     currentAudio = null;
-  }
-  if (base64) {
-    currentAudio = new Audio(`data:audio/mp3;base64,${base64}`);
-    currentAudio.play().catch(() => speakBrowserFallback(fallbackText));
-  } else {
-    speakBrowserFallback(fallbackText);
   }
 }
 
-function speakBrowserFallback(text) {
-  if (!("speechSynthesis" in window) || !text) return;
+function playAudioFromBase64(base64, fallbackText) {
+  const token = ++audioPlayToken;
+  stopAllAudio();
+
+  if (base64) {
+    const audio = new Audio(`data:audio/mp3;base64,${base64}`);
+    currentAudio = audio;
+    audio.play().catch((err) => {
+      if (token !== audioPlayToken || (err && err.name === "AbortError")) return;
+      speakBrowserFallback(fallbackText, token);
+    });
+  } else {
+    speakBrowserFallback(fallbackText, token);
+  }
+}
+
+function speakBrowserFallback(text, token = audioPlayToken) {
+  if (!("speechSynthesis" in window) || !text || token !== audioPlayToken) return;
   window.speechSynthesis.cancel();
   const utter = new SpeechSynthesisUtterance(text);
+  utter.lang = LANG_CODES[languageSelect.value] || "hi-IN";
   utter.rate = 0.88;
   window.speechSynthesis.speak(utter);
+}
+
+function compressImageIfNeeded(file, maxWidth = 1024, quality = 0.82) {
+  return new Promise((resolve) => {
+    if (!file || file.size <= 350 * 1024) {
+      resolve(file);
+      return;
+    }
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      let { width, height } = img;
+      if (width > maxWidth) {
+        height = Math.round((height * maxWidth) / width);
+        width = maxWidth;
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(file);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            resolve(file);
+            return;
+          }
+          resolve(new File([blob], "photo.jpg", { type: "image/jpeg" }));
+        },
+        "image/jpeg",
+        quality
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(file);
+    };
+    img.src = url;
+  });
 }
 
 function renderResult(data) {
@@ -171,18 +244,23 @@ languageSelect.addEventListener("change", applyLocalizedLabels);
 // 1. Photo Capture / Upload Flow
 photoInput.addEventListener("change", async (e) => {
   const file = e.target.files[0];
-  if (!file) return;
+  if (!file || isAnalyzingPhoto) return;
+  isAnalyzingPhoto = true;
   hideError();
-  selectedPhotoFile = file;
+  stopAllAudio();
+
   previewImg.src = URL.createObjectURL(file);
   previewBar.classList.remove("hidden");
 
-  const formData = new FormData();
-  formData.append("image", file);
-  formData.append("language", languageSelect.value);
-
   setLoading(true, "Photo padh raha hoon... ek pal rukiye...");
   try {
+    const readyFile = await compressImageIfNeeded(file);
+    selectedPhotoFile = readyFile;
+
+    const formData = new FormData();
+    formData.append("image", readyFile);
+    formData.append("language", languageSelect.value);
+
     const res = await fetch("/api/analyze-image", { method: "POST", body: formData });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Photo analysis failed.");
@@ -191,6 +269,7 @@ photoInput.addEventListener("change", async (e) => {
     showError("Error: " + err.message);
   } finally {
     setLoading(false);
+    isAnalyzingPhoto = false;
   }
 });
 
@@ -205,6 +284,7 @@ speakBtn.addEventListener("click", async () => {
   const l = getLabels();
   if (!isRecording) {
     hideError();
+    stopAllAudio();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mimeType = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
@@ -284,7 +364,7 @@ whatsappBtn.addEventListener("click", () => {
   } else {
     msg += "Mujhe madad chahiye, kripya call kijiye.";
   }
-  const baseUrl = familyPhone ? `[https://wa.me/$](https://wa.me/$){familyPhone}` : "[https://wa.me/](https://wa.me/)";
+  const baseUrl = familyPhone ? `https://wa.me/${familyPhone}` : "https://wa.me/";
   window.open(`${baseUrl}?text=${encodeURIComponent(msg)}`, "_blank");
 });
 
