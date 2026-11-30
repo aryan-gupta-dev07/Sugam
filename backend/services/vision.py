@@ -1,6 +1,7 @@
 import base64
 import json
 from datetime import date
+from io import BytesIO
 
 from google import genai
 from google.genai import types
@@ -14,15 +15,14 @@ from backend.services.storage import (
     mask_sensitive_text,
 )
 
-EXTRA_GEMINI_MODELS = [
+STABLE_GEMINI_MODELS = [
     "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
     "gemini-2.0-flash",
 ]
 
-GROQ_VISION_MODELS = [
+PREFERRED_GROQ_VISION_MODELS = [
     "meta-llama/llama-4-scout-17b-16e-instruct",
-    "meta-llama/llama-4-maverick-17b-128e-instruct",
 ]
 
 
@@ -32,6 +32,43 @@ def _get_gemini_client() -> genai.Client:
     if GEMINI_API_KEY.startswith("AQ."):
         return genai.Client(vertexai=True, api_key=GEMINI_API_KEY)
     return genai.Client(api_key=GEMINI_API_KEY)
+
+
+def _compress_image_if_needed(image_bytes: bytes, mime_type: str) -> tuple[bytes, str]:
+    safe_mime = mime_type or "image/jpeg"
+    if len(image_bytes) <= 2_500_000:
+        return image_bytes, safe_mime
+    try:
+        from PIL import Image
+
+        img = Image.open(BytesIO(image_bytes))
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        img.thumbnail((1280, 1280))
+        buf = BytesIO()
+        img.save(buf, format="JPEG", quality=82)
+        return buf.getvalue(), "image/jpeg"
+    except Exception:
+        return image_bytes, safe_mime
+
+
+def _get_groq_vision_models(groq_client: Groq) -> list[str]:
+    try:
+        available = [
+            m.id for m in groq_client.models.list().data if getattr(m, "id", None)
+        ]
+    except Exception:
+        return list(PREFERRED_GROQ_VISION_MODELS)
+
+    vision_keywords = ("llama-4", "vision", "-vl", "vl-", "pixtral", "llava")
+    detected = [
+        mid for mid in available if any(k in mid.lower() for k in vision_keywords)
+    ]
+    ordered = [m for m in PREFERRED_GROQ_VISION_MODELS if m in available]
+    for mid in detected:
+        if mid not in ordered:
+            ordered.append(mid)
+    return ordered
 
 
 def _clean_json(text: str) -> dict:
@@ -49,76 +86,89 @@ def _clean_json(text: str) -> dict:
 
 
 def _generate_vision_json(image_bytes: bytes, mime_type: str, system_prompt: str) -> str:
-    last_error = None
-    safe_mime = mime_type or "image/jpeg"
+    gemini_err = None
+    groq_err = None
+    image_bytes, safe_mime = _compress_image_if_needed(image_bytes, mime_type)
 
     if GEMINI_API_KEY:
-        gemini_client = _get_gemini_client()
-        models_to_try = list(dict.fromkeys([*GEMINI_FALLBACK_MODELS, *EXTRA_GEMINI_MODELS]))
-        for model_name in models_to_try:
-            try:
-                response = gemini_client.models.generate_content(
-                    model=model_name,
-                    contents=[
-                        types.Part.from_bytes(
-                            data=image_bytes,
-                            mime_type=safe_mime,
+        try:
+            gemini_client = _get_gemini_client()
+            models_to_try = list(
+                dict.fromkeys([*STABLE_GEMINI_MODELS, *GEMINI_FALLBACK_MODELS])
+            )
+            for model_name in models_to_try:
+                try:
+                    response = gemini_client.models.generate_content(
+                        model=model_name,
+                        contents=[
+                            types.Part.from_bytes(
+                                data=image_bytes,
+                                mime_type=safe_mime,
+                            ),
+                            system_prompt,
+                        ],
+                        config=types.GenerateContentConfig(
+                            response_mime_type="application/json",
+                            temperature=0.2,
                         ),
-                        system_prompt,
-                    ],
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        temperature=0.2,
-                    ),
-                )
-                if response.text and response.text.strip():
-                    return response.text
-            except Exception as exc:
-                last_error = exc
-                err_msg = str(exc)
-                if any(
-                    code in err_msg
-                    for code in ("401", "403", "UNAUTHENTICATED", "PERMISSION_DENIED")
-                ):
-                    break
-                if any(
-                    code in err_msg
-                    for code in ("503", "429", "404", "UNAVAILABLE", "NOT_FOUND")
-                ):
+                    )
+                    if response.text and response.text.strip():
+                        return response.text
+                except Exception as exc:
+                    err_msg = str(exc)
+                    gemini_err = f"Gemini({model_name}): {err_msg[:220]}"
+                    if any(
+                        code in err_msg
+                        for code in (
+                            "401",
+                            "403",
+                            "UNAUTHENTICATED",
+                            "PERMISSION_DENIED",
+                        )
+                    ):
+                        break
                     continue
-                break
+        except Exception as exc:
+            gemini_err = f"Gemini(init): {str(exc)[:220]}"
 
     if GROQ_API_KEY:
-        b64_image = base64.b64encode(image_bytes).decode("utf-8")
-        groq_client = Groq(api_key=GROQ_API_KEY)
-        for model_name in GROQ_VISION_MODELS:
-            try:
-                completion = groq_client.chat.completions.create(
-                    model=model_name,
-                    messages=[
-                        {
-                            "role": "user",
-                            "content": [
-                                {"type": "text", "text": system_prompt},
-                                {
-                                    "type": "image_url",
-                                    "image_url": {
-                                        "url": f"data:{safe_mime};base64,{b64_image}",
+        try:
+            b64_image = base64.b64encode(image_bytes).decode("utf-8")
+            groq_client = Groq(api_key=GROQ_API_KEY)
+            groq_models = _get_groq_vision_models(groq_client)
+            if not groq_models:
+                groq_err = "Groq: account par koi active vision model nahi mila"
+            for model_name in groq_models:
+                try:
+                    completion = groq_client.chat.completions.create(
+                        model=model_name,
+                        messages=[
+                            {
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": system_prompt},
+                                    {
+                                        "type": "image_url",
+                                        "image_url": {
+                                            "url": f"data:{safe_mime};base64,{b64_image}",
+                                        },
                                     },
-                                },
-                            ],
-                        }
-                    ],
-                    temperature=0.2,
-                )
-                content = completion.choices[0].message.content or ""
-                if content.strip():
-                    return content
-            except Exception as exc:
-                last_error = exc
-                continue
+                                ],
+                            }
+                        ],
+                        temperature=0.2,
+                    )
+                    content = completion.choices[0].message.content or ""
+                    if content.strip():
+                        return content
+                except Exception as exc:
+                    groq_err = f"Groq({model_name}): {str(exc)[:220]}"
+                    continue
+        except Exception as exc:
+            groq_err = f"Groq(init): {str(exc)[:220]}"
 
-    raise RuntimeError(f"Vision AI service abhi busy hai: {last_error}")
+    parts = [p for p in (gemini_err, groq_err) if p]
+    raise RuntimeError(" | ".join(parts) if parts else "Vision AI service abhi busy hai.")
 
 
 def analyze_document_image(
