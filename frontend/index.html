@@ -69,13 +69,23 @@
 
     <!-- Two Giant Core Buttons -->
     <section class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-      <label for="photoInput"
-        class="cursor-pointer bg-blue-800 hover:bg-blue-900 active:scale-95 transition text-white rounded-3xl p-8 flex flex-col items-center justify-center text-center shadow-lg border-4 border-blue-950 min-h-[180px]">
-        <span class="text-5xl mb-2">📷</span>
+      <div class="bg-blue-800 text-white rounded-3xl p-6 flex flex-col items-center justify-center text-center shadow-lg border-4 border-blue-950 min-h-[180px]">
+        <span class="text-5xl mb-1">📷</span>
         <span id="photoLabel" class="text-2xl font-extrabold">Photo Lo (Scan)</span>
-        <span class="text-base text-blue-100 mt-1">Form, Bill, Ticket, Medicine, SMS</span>
-        <input id="photoInput" type="file" accept="image/*" capture="environment" class="hidden" />
-      </label>
+        <span class="text-sm text-blue-100 mt-1 mb-4">Form, Bill, Ticket, Medicine, SMS</span>
+
+        <div class="grid grid-cols-2 gap-2 w-full">
+          <button type="button" id="openCameraBtn"
+            class="bg-amber-400 hover:bg-amber-300 active:scale-95 transition text-slate-950 font-extrabold text-base py-2.5 px-3 rounded-xl shadow">
+            📸 Camera
+          </button>
+          <label for="photoInput"
+            class="cursor-pointer bg-white hover:bg-blue-50 active:scale-95 transition text-blue-950 font-extrabold text-base py-2.5 px-3 rounded-xl shadow flex items-center justify-center">
+            🖼️ Upload
+          </label>
+        </div>
+        <input id="photoInput" type="file" accept="image/*" class="hidden" />
+      </div>
 
       <button id="speakBtn"
         class="bg-emerald-700 hover:bg-emerald-800 active:scale-95 transition text-white rounded-3xl p-8 flex flex-col items-center justify-center text-center shadow-lg border-4 border-emerald-950 min-h-[180px]">
@@ -137,6 +147,30 @@
     </div>
   </footer>
 
+  <!-- Live Camera Modal (Works on Laptop Webcam & Mobile Back Camera) -->
+  <div id="cameraModal" class="hidden fixed inset-0 bg-black/85 flex items-center justify-center p-4 z-50">
+    <div class="bg-white rounded-3xl max-w-lg w-full p-5 space-y-4 border-4 border-slate-900">
+      <div class="flex justify-between items-center">
+        <h2 class="text-2xl font-extrabold text-slate-900">📷 Camera se Photo Lo</h2>
+        <button type="button" id="closeCameraBtn" class="bg-slate-200 hover:bg-slate-300 font-bold px-3 py-1 rounded-xl text-base">
+          Close
+        </button>
+      </div>
+
+      <p id="cameraError" class="hidden bg-red-100 border border-red-400 text-red-900 font-bold text-base p-3 rounded-xl"></p>
+
+      <div class="relative bg-black rounded-2xl overflow-hidden aspect-[4/3] flex items-center justify-center">
+        <video id="cameraVideo" autoplay playsinline muted class="w-full h-full object-cover"></video>
+      </div>
+      <canvas id="cameraCanvas" class="hidden"></canvas>
+
+      <button type="button" id="capturePhotoBtn"
+        class="w-full bg-blue-800 hover:bg-blue-900 active:scale-95 transition text-white font-extrabold text-2xl py-4 rounded-2xl shadow-lg">
+        📸 Photo Click Karo
+      </button>
+    </div>
+  </div>
+
   <!-- Local Voice Vault Modal -->
   <div id="vaultModal" class="hidden fixed inset-0 bg-black/70 flex items-center justify-center p-4 z-50">
     <div class="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto border-4 border-slate-900">
@@ -162,5 +196,80 @@
   </div>
 
   <script src="/static/app.js?v=2"></script>
+  <script>
+    (() => {
+      const openCameraBtn = document.getElementById("openCameraBtn");
+      const cameraModal = document.getElementById("cameraModal");
+      const closeCameraBtn = document.getElementById("closeCameraBtn");
+      const cameraVideo = document.getElementById("cameraVideo");
+      const cameraCanvas = document.getElementById("cameraCanvas");
+      const capturePhotoBtn = document.getElementById("capturePhotoBtn");
+      const cameraError = document.getElementById("cameraError");
+      const photoInput = document.getElementById("photoInput");
+
+      let activeStream = null;
+
+      function stopCamera() {
+        if (activeStream) {
+          activeStream.getTracks().forEach((track) => track.stop());
+          activeStream = null;
+        }
+        cameraVideo.srcObject = null;
+        cameraModal.classList.add("hidden");
+      }
+
+      async function openCamera() {
+        cameraError.classList.add("hidden");
+        cameraError.textContent = "";
+        cameraModal.classList.remove("hidden");
+
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          cameraError.textContent = "Is browser mein live camera support nahi hai. Kripya Upload button use karein.";
+          cameraError.classList.remove("hidden");
+          return;
+        }
+
+        try {
+          try {
+            activeStream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: { ideal: "environment" } },
+              audio: false,
+            });
+          } catch {
+            activeStream = await navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: false,
+            });
+          }
+          cameraVideo.srcObject = activeStream;
+        } catch {
+          cameraError.textContent = "Camera access nahi mila. Browser permission Allow karein ya Upload use karein.";
+          cameraError.classList.remove("hidden");
+        }
+      }
+
+      openCameraBtn.addEventListener("click", openCamera);
+      closeCameraBtn.addEventListener("click", stopCamera);
+
+      capturePhotoBtn.addEventListener("click", () => {
+        if (!cameraVideo.videoWidth || !cameraVideo.videoHeight) return;
+
+        cameraCanvas.width = cameraVideo.videoWidth;
+        cameraCanvas.height = cameraVideo.videoHeight;
+        const ctx = cameraCanvas.getContext("2d");
+        ctx.drawImage(cameraVideo, 0, 0, cameraCanvas.width, cameraCanvas.height);
+
+        cameraCanvas.toBlob((blob) => {
+          if (!blob) return;
+          const file = new File([blob], `sugam-photo-${Date.now()}.jpg`, { type: "image/jpeg" });
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          photoInput.files = dt.files;
+          stopCamera();
+          photoInput.dispatchEvent(new Event("change", { bubbles: true }));
+        }, "image/jpeg", 0.9);
+      });
+    })();
+  </script>
 </body>
 </html>

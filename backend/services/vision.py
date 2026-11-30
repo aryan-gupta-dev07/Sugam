@@ -1,10 +1,12 @@
+import base64
 import json
 from datetime import date
 
 from google import genai
 from google.genai import types
+from groq import Groq
 
-from backend.config import GEMINI_API_KEY, GEMINI_FALLBACK_MODELS
+from backend.config import GEMINI_API_KEY, GEMINI_FALLBACK_MODELS, GROQ_API_KEY
 from backend.models import ProfileData, SugamResponse
 from backend.services.storage import (
     append_history,
@@ -12,10 +14,23 @@ from backend.services.storage import (
     mask_sensitive_text,
 )
 
+EXTRA_GEMINI_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+]
+
+GROQ_VISION_MODELS = [
+    "meta-llama/llama-4-scout-17b-16e-instruct",
+    "meta-llama/llama-4-maverick-17b-128e-instruct",
+]
+
 
 def _get_gemini_client() -> genai.Client:
     if not GEMINI_API_KEY:
         raise RuntimeError("GEMINI_API_KEY missing hai. Kripya .env file check karein.")
+    if GEMINI_API_KEY.startswith("AQ."):
+        return genai.Client(vertexai=True, api_key=GEMINI_API_KEY)
     return genai.Client(api_key=GEMINI_API_KEY)
 
 
@@ -37,30 +52,71 @@ def _generate_vision_json(image_bytes: bytes, mime_type: str, system_prompt: str
     last_error = None
     safe_mime = mime_type or "image/jpeg"
 
-    gemini_client = _get_gemini_client()
-    for model_name in GEMINI_FALLBACK_MODELS:
-        try:
-            response = gemini_client.models.generate_content(
-                model=model_name,
-                contents=[
-                    types.Part.from_bytes(
-                        data=image_bytes,
-                        mime_type=safe_mime,
+    if GEMINI_API_KEY:
+        gemini_client = _get_gemini_client()
+        models_to_try = list(dict.fromkeys([*GEMINI_FALLBACK_MODELS, *EXTRA_GEMINI_MODELS]))
+        for model_name in models_to_try:
+            try:
+                response = gemini_client.models.generate_content(
+                    model=model_name,
+                    contents=[
+                        types.Part.from_bytes(
+                            data=image_bytes,
+                            mime_type=safe_mime,
+                        ),
+                        system_prompt,
+                    ],
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        temperature=0.2,
                     ),
-                    system_prompt,
-                ],
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
+                )
+                if response.text and response.text.strip():
+                    return response.text
+            except Exception as exc:
+                last_error = exc
+                err_msg = str(exc)
+                if any(
+                    code in err_msg
+                    for code in ("401", "403", "UNAUTHENTICATED", "PERMISSION_DENIED")
+                ):
+                    break
+                if any(
+                    code in err_msg
+                    for code in ("503", "429", "404", "UNAVAILABLE", "NOT_FOUND")
+                ):
+                    continue
+                break
+
+    if GROQ_API_KEY:
+        b64_image = base64.b64encode(image_bytes).decode("utf-8")
+        groq_client = Groq(api_key=GROQ_API_KEY)
+        for model_name in GROQ_VISION_MODELS:
+            try:
+                completion = groq_client.chat.completions.create(
+                    model=model_name,
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": system_prompt},
+                                {
+                                    "type": "image_url",
+                                    "image_url": {
+                                        "url": f"data:{safe_mime};base64,{b64_image}",
+                                    },
+                                },
+                            ],
+                        }
+                    ],
                     temperature=0.2,
-                ),
-            )
-            return response.text or ""
-        except Exception as exc:
-            last_error = exc
-            err_msg = str(exc)
-            if any(code in err_msg for code in ("503", "429", "404", "UNAVAILABLE")):
+                )
+                content = completion.choices[0].message.content or ""
+                if content.strip():
+                    return content
+            except Exception as exc:
+                last_error = exc
                 continue
-            raise
 
     raise RuntimeError(f"Vision AI service abhi busy hai: {last_error}")
 
@@ -101,7 +157,7 @@ STRICT SAFETY, PRIVACY & ROUTING RULES:
    Set category="GENERAL", alert_level="WARNING", alert_banner="PHOTO SAAF NAHI HAI / RETAKE PHOTO", and politely ask in {language} to retake the photo in bright light holding the phone steady.
 
 3. AUTO-CLASSIFY into ONE category:
-  - BANK_FORM: Explain what the form is for, list required documents, and give a clear numbered BOX-BY-BOX filling guide (e.g., "Box 1: Write your full name in capital letters"). Use saved profile details where helpful. Provide clean formal English text in "formal_english" ready to copy.
+- BANK_FORM: Explain what the form is for, list required documents, and give a clear numbered BOX-BY-BOX filling guide (e.g., "Box 1: Write your full name in capital letters"). Use saved profile details where helpful. Provide clean formal English text in "formal_english" ready to copy.
   - BANK_SMS: For legitimate bank SMS alerts or passbook entries, decode confusing banking terms (AMB Penalty, ECS/NACH Debit, UPI AutoPay, Lien, IMPS Cr/Dr). Clearly state if money was CREDITED or DEBITED, the exact amount, why it happened, and one simple next step. Set alert_level="INFO" (or "DANGER" if it looks like unauthorized fraud).
   - TRAVEL_TICKET: For IRCTC train tickets, SMS booking alerts, or boarding passes, clearly explain status (Confirmed / RAC / Waitlist), Coach & Seat/Berth type (e.g., Side Lower / Lower Berth), Departure date & time, and boarding station in 3 simple points.
   - MEDICINE_HEALTH: ALWAYS check the expiry date first against today's date ({today_str}). If EXPIRED, set alert_level="DANGER" and alert_banner="EXPIRED MEDICINE - DO NOT TAKE". Otherwise set alert_level="INFO". Simply explain common use and dosage timing (before/after food) if visible. For home BP/sugar monitor readings, state simply whether it appears normal or elevated without diagnosing. Always add a doctor-consultation caution in "disclaimer". Never prescribe medicines.
