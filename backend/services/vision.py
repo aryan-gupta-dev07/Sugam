@@ -28,8 +28,11 @@ PREFERRED_GROQ_VISION_MODELS = [
     "meta-llama/llama-4-scout-17b-16e-instruct",
 ]
 
+OPENROUTER_BASE = "https" + "://openrouter.ai/api/v1"
+SUGAM_REFERER = "https" + "://sugam-ai.onrender.com"
+
 OPENROUTER_HEADERS_BASE = {
-    "HTTP-Referer": "https://sugam-ai.onrender.com",
+    "HTTP-Referer": SUGAM_REFERER,
     "X-Title": "Sugam AI",
     "User-Agent": "Sugam-AI/1.0",
 }
@@ -79,7 +82,7 @@ def _clean_json(text: str) -> dict:
 
 def _fetch_openrouter_free_vision_models(api_key: str) -> list[str]:
     req = urllib.request.Request(
-        "[https://openrouter.ai/api/v1/models](https://openrouter.ai/api/v1/models)",
+        f"{OPENROUTER_BASE}/models",
         headers={
             **OPENROUTER_HEADERS_BASE,
             "Authorization": f"Bearer {api_key}",
@@ -157,7 +160,7 @@ def _call_openrouter_vision(
     ).encode("utf-8")
 
     req = urllib.request.Request(
-        "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)",
+        f"{OPENROUTER_BASE}/chat/completions",
         data=body,
         headers={
             **OPENROUTER_HEADERS_BASE,
