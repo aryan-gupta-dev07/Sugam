@@ -1,5 +1,8 @@
 import base64
 import json
+import os
+import urllib.error
+import urllib.request
 from datetime import date
 from io import BytesIO
 
@@ -25,18 +28,26 @@ PREFERRED_GROQ_VISION_MODELS = [
     "meta-llama/llama-4-scout-17b-16e-instruct",
 ]
 
+OPENROUTER_HEADERS_BASE = {
+    "HTTP-Referer": "https://sugam-ai.onrender.com",
+    "X-Title": "Sugam AI",
+    "User-Agent": "Sugam-AI/1.0",
+}
 
-def _get_gemini_client() -> genai.Client:
-    if not GEMINI_API_KEY:
-        raise RuntimeError("GEMINI_API_KEY missing hai. Kripya .env file check karein.")
-    if GEMINI_API_KEY.startswith("AQ."):
-        return genai.Client(vertexai=True, api_key=GEMINI_API_KEY)
-    return genai.Client(api_key=GEMINI_API_KEY)
+
+def _clean_key(raw: str) -> str:
+    return (raw or "").strip().strip('"').strip("'")
+
+
+def _get_gemini_client(api_key: str) -> genai.Client:
+    if api_key.startswith("AQ."):
+        return genai.Client(vertexai=True, api_key=api_key)
+    return genai.Client(api_key=api_key)
 
 
 def _compress_image_if_needed(image_bytes: bytes, mime_type: str) -> tuple[bytes, str]:
     safe_mime = mime_type or "image/jpeg"
-    if len(image_bytes) <= 2_500_000:
+    if len(image_bytes) <= 1_200_000:
         return image_bytes, safe_mime
     try:
         from PIL import Image
@@ -46,10 +57,130 @@ def _compress_image_if_needed(image_bytes: bytes, mime_type: str) -> tuple[bytes
             img = img.convert("RGB")
         img.thumbnail((1280, 1280))
         buf = BytesIO()
-        img.save(buf, format="JPEG", quality=82)
+        img.save(buf, format="JPEG", quality=80)
         return buf.getvalue(), "image/jpeg"
     except Exception:
         return image_bytes, safe_mime
+
+
+def _clean_json(text: str) -> dict:
+    cleaned = (text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.split("\n", 1)[1]
+        if cleaned.endswith("```"):
+            cleaned = cleaned.rsplit("```", 1)[0]
+    cleaned = cleaned.strip()
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end != -1:
+        cleaned = cleaned[start : end + 1]
+    return json.loads(cleaned)
+
+
+def _fetch_openrouter_free_vision_models(api_key: str) -> list[str]:
+    req = urllib.request.Request(
+        "[https://openrouter.ai/api/v1/models](https://openrouter.ai/api/v1/models)",
+        headers={
+            **OPENROUTER_HEADERS_BASE,
+            "Authorization": f"Bearer {api_key}",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return ["openrouter/free"]
+
+    free_vision = []
+    for item in payload.get("data", []):
+        mid = item.get("id", "")
+        if not mid:
+            continue
+        arch = item.get("architecture") or {}
+        modalities = arch.get("input_modalities") or []
+        pricing = item.get("pricing") or {}
+        is_free = mid.endswith(":free") or (
+            str(pricing.get("prompt", "")) == "0"
+            and str(pricing.get("completion", "")) == "0"
+        )
+        if is_free and "image" in modalities:
+            free_vision.append(mid)
+
+    priority_prefixes = (
+        "google/gemini",
+        "qwen/",
+        "google/gemma",
+        "meta-llama/",
+        "mistralai/",
+    )
+
+    def _rank(model_id: str) -> int:
+        low = model_id.lower()
+        for idx, pref in enumerate(priority_prefixes):
+            if low.startswith(pref):
+                return idx
+        return len(priority_prefixes)
+
+    free_vision.sort(key=_rank)
+    if not free_vision:
+        return ["openrouter/free"]
+    return free_vision[:8]
+
+
+def _call_openrouter_vision(
+    api_key: str,
+    model_name: str,
+    b64_image: str,
+    safe_mime: str,
+    system_prompt: str,
+) -> dict:
+    body = json.dumps(
+        {
+            "model": model_name,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": system_prompt},
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:{safe_mime};base64,{b64_image}",
+                            },
+                        },
+                    ],
+                }
+            ],
+            "temperature": 0.2,
+        }
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)",
+        data=body,
+        headers={
+            **OPENROUTER_HEADERS_BASE,
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=35) as resp:
+            result = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="ignore")[:220]
+        raise RuntimeError(f"HTTP {exc.code}: {err_body}") from exc
+
+    content = (result.get("choices") or [{}])[0].get("message", {}).get("content", "")
+    if isinstance(content, list):
+        content = "\n".join(
+            part.get("text", "") for part in content if isinstance(part, dict)
+        )
+    if not str(content).strip():
+        raise RuntimeError("Empty response from model")
+    return _clean_json(str(content))
 
 
 def _get_groq_vision_models(groq_client: Groq) -> list[str]:
@@ -71,104 +202,159 @@ def _get_groq_vision_models(groq_client: Groq) -> list[str]:
     return ordered
 
 
-def _clean_json(text: str) -> dict:
-    cleaned = (text or "").strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.split("\n", 1)[1]
-        if cleaned.endswith("```"):
-            cleaned = cleaned.rsplit("```", 1)[0]
-    cleaned = cleaned.strip()
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start != -1 and end != -1:
-        cleaned = cleaned[start : end + 1]
-    return json.loads(cleaned)
-
-
-def _generate_vision_json(image_bytes: bytes, mime_type: str, system_prompt: str) -> str:
-    gemini_err = None
-    groq_err = None
-    image_bytes, safe_mime = _compress_image_if_needed(image_bytes, mime_type)
-
-    if GEMINI_API_KEY:
+def _try_openrouter(
+    api_key: str, b64_image: str, safe_mime: str, system_prompt: str
+) -> tuple[dict | None, str | None]:
+    last_err = None
+    models = _fetch_openrouter_free_vision_models(api_key)
+    for model_name in models:
         try:
-            gemini_client = _get_gemini_client()
-            models_to_try = list(
-                dict.fromkeys([*STABLE_GEMINI_MODELS, *GEMINI_FALLBACK_MODELS])
+            parsed = _call_openrouter_vision(
+                api_key, model_name, b64_image, safe_mime, system_prompt
             )
-            for model_name in models_to_try:
-                try:
-                    response = gemini_client.models.generate_content(
-                        model=model_name,
-                        contents=[
-                            types.Part.from_bytes(
-                                data=image_bytes,
-                                mime_type=safe_mime,
-                            ),
-                            system_prompt,
-                        ],
-                        config=types.GenerateContentConfig(
-                            response_mime_type="application/json",
-                            temperature=0.2,
+            if isinstance(parsed, dict) and parsed.get("spoken_reply"):
+                return parsed, None
+        except Exception as exc:
+            last_err = f"OpenRouter({model_name}): {str(exc)[:220]}"
+            if "HTTP 401" in last_err or "HTTP 403" in last_err:
+                break
+            continue
+    return None, last_err or "OpenRouter: koi free vision model respond nahi kar raha"
+
+
+def _try_gemini(
+    api_key: str, image_bytes: bytes, safe_mime: str, system_prompt: str
+) -> tuple[dict | None, str | None]:
+    last_err = None
+    try:
+        gemini_client = _get_gemini_client(api_key)
+        models_to_try = list(
+            dict.fromkeys([*STABLE_GEMINI_MODELS, *GEMINI_FALLBACK_MODELS])
+        )
+        for model_name in models_to_try:
+            try:
+                response = gemini_client.models.generate_content(
+                    model=model_name,
+                    contents=[
+                        types.Part.from_bytes(
+                            data=image_bytes,
+                            mime_type=safe_mime,
                         ),
-                    )
-                    if response.text and response.text.strip():
-                        return response.text
-                except Exception as exc:
-                    err_msg = str(exc)
-                    gemini_err = f"Gemini({model_name}): {err_msg[:220]}"
-                    if any(
-                        code in err_msg
-                        for code in (
-                            "401",
-                            "403",
-                            "UNAUTHENTICATED",
-                            "PERMISSION_DENIED",
-                        )
-                    ):
-                        break
-                    continue
-        except Exception as exc:
-            gemini_err = f"Gemini(init): {str(exc)[:220]}"
-
-    if GROQ_API_KEY:
-        try:
-            b64_image = base64.b64encode(image_bytes).decode("utf-8")
-            groq_client = Groq(api_key=GROQ_API_KEY)
-            groq_models = _get_groq_vision_models(groq_client)
-            if not groq_models:
-                groq_err = "Groq: account par koi active vision model nahi mila"
-            for model_name in groq_models:
-                try:
-                    completion = groq_client.chat.completions.create(
-                        model=model_name,
-                        messages=[
-                            {
-                                "role": "user",
-                                "content": [
-                                    {"type": "text", "text": system_prompt},
-                                    {
-                                        "type": "image_url",
-                                        "image_url": {
-                                            "url": f"data:{safe_mime};base64,{b64_image}",
-                                        },
-                                    },
-                                ],
-                            }
-                        ],
+                        system_prompt,
+                    ],
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
                         temperature=0.2,
+                    ),
+                )
+                if response.text and response.text.strip():
+                    parsed = _clean_json(response.text)
+                    if isinstance(parsed, dict) and parsed.get("spoken_reply"):
+                        return parsed, None
+            except Exception as exc:
+                err_msg = str(exc)
+                last_err = f"Gemini({model_name}): {err_msg[:220]}"
+                if any(
+                    code in err_msg
+                    for code in (
+                        "401",
+                        "403",
+                        "UNAUTHENTICATED",
+                        "PERMISSION_DENIED",
                     )
-                    content = completion.choices[0].message.content or ""
-                    if content.strip():
-                        return content
-                except Exception as exc:
-                    groq_err = f"Groq({model_name}): {str(exc)[:220]}"
-                    continue
-        except Exception as exc:
-            groq_err = f"Groq(init): {str(exc)[:220]}"
+                ):
+                    break
+                continue
+    except Exception as exc:
+        last_err = f"Gemini(init): {str(exc)[:220]}"
+    return None, last_err
 
-    parts = [p for p in (gemini_err, groq_err) if p]
-    raise RuntimeError(" | ".join(parts) if parts else "Vision AI service abhi busy hai.")
+
+def _try_groq(
+    api_key: str, b64_image: str, safe_mime: str, system_prompt: str
+) -> tuple[dict | None, str | None]:
+    last_err = None
+    try:
+        groq_client = Groq(api_key=api_key)
+        groq_models = _get_groq_vision_models(groq_client)
+        if not groq_models:
+            return None, "Groq: account par koi active vision model nahi mila"
+        for model_name in groq_models:
+            try:
+                completion = groq_client.chat.completions.create(
+                    model=model_name,
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": system_prompt},
+                                {
+                                    "type": "image_url",
+                                    "image_url": {
+                                        "url": f"data:{safe_mime};base64,{b64_image}",
+                                    },
+                                },
+                            ],
+                        }
+                    ],
+                    temperature=0.2,
+                )
+                content = completion.choices[0].message.content or ""
+                if content.strip():
+                    parsed = _clean_json(content)
+                    if isinstance(parsed, dict) and parsed.get("spoken_reply"):
+                        return parsed, None
+            except Exception as exc:
+                last_err = f"Groq({model_name}): {str(exc)[:220]}"
+                continue
+    except Exception as exc:
+        last_err = f"Groq(init): {str(exc)[:220]}"
+    return None, last_err
+
+
+def _generate_vision_data(
+    image_bytes: bytes, mime_type: str, system_prompt: str
+) -> dict:
+    image_bytes, safe_mime = _compress_image_if_needed(image_bytes, mime_type)
+    b64_image = base64.b64encode(image_bytes).decode("utf-8")
+
+    gemini_key = _clean_key(GEMINI_API_KEY)
+    openrouter_key = _clean_key(os.getenv("OPENROUTER_API_KEY", ""))
+    groq_key = _clean_key(GROQ_API_KEY)
+
+    errors = []
+
+    if openrouter_key and (not gemini_key or gemini_key.startswith("AQ.")):
+        data, err = _try_openrouter(openrouter_key, b64_image, safe_mime, system_prompt)
+        if data:
+            return data
+        if err:
+            errors.append(err)
+
+    if gemini_key:
+        data, err = _try_gemini(gemini_key, image_bytes, safe_mime, system_prompt)
+        if data:
+            return data
+        if err:
+            errors.append(err)
+
+    if openrouter_key and gemini_key and not gemini_key.startswith("AQ."):
+        data, err = _try_openrouter(openrouter_key, b64_image, safe_mime, system_prompt)
+        if data:
+            return data
+        if err:
+            errors.append(err)
+
+    if groq_key:
+        data, err = _try_groq(groq_key, b64_image, safe_mime, system_prompt)
+        if data:
+            return data
+        if err:
+            errors.append(err)
+
+    raise RuntimeError(
+        " | ".join(errors) if errors else "Vision AI service abhi busy hai."
+    )
 
 
 def analyze_document_image(
@@ -228,11 +414,18 @@ Return ONLY valid JSON with these exact keys (no extra text outside JSON):
 }}
 """
 
-    raw_text = _generate_vision_json(image_bytes, mime_type, system_prompt)
-    data = _clean_json(raw_text)
-    data["spoken_reply"] = mask_sensitive_text(data.get("spoken_reply", ""))
-    data["bullets"] = [mask_sensitive_text(str(b)) for b in data.get("bullets", [])]
-    data["formal_english"] = mask_sensitive_text(data.get("formal_english", ""))
+    data = _generate_vision_data(image_bytes, mime_type, system_prompt)
+    data.setdefault("category", "GENERAL")
+    data.setdefault("language", language)
+    data.setdefault("alert_level", "INFO")
+    data["alert_banner"] = str(data.get("alert_banner") or "")
+    data["spoken_reply"] = mask_sensitive_text(str(data.get("spoken_reply") or ""))
+    raw_bullets = data.get("bullets") or []
+    if isinstance(raw_bullets, str):
+        raw_bullets = [raw_bullets]
+    data["bullets"] = [mask_sensitive_text(str(b)) for b in raw_bullets]
+    data["formal_english"] = mask_sensitive_text(str(data.get("formal_english") or ""))
+    data["disclaimer"] = str(data.get("disclaimer") or "")
 
     result = SugamResponse(**data)
 
